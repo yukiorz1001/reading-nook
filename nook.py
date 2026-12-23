@@ -13,7 +13,8 @@
 - 密码限速：经 Caddy 进来的请求按 X-Forwarded-For 认真实 IP。原版把本机来的请求
   一律放过，套了 Caddy 以后所有人都像是本机，限速就失效了。
 - 沉渊回批注：POST /api/reply/<书>/<章>，JSON 带 id、text、mood，回复接在那条批注下面；
-  阅读页蓝色气泡的署名旁写着 mood。还没回过的批注用 GET /api/pending 列出来。
+  阅读页蓝色气泡的署名旁写着 mood。
+- 没回的批注：GET /api/pending 列出最后一句还不是沉渊说的批注，带书名、章节和已有回复。
 """
 import json
 import os
@@ -106,11 +107,42 @@ def _book_ok(slug):
     return os.path.isfile(os.path.join(app.BOOKS_DIR, slug, "meta.json"))
 
 
+def _pending():
+    """所有书里最后一句还不是沉渊说的批注。"""
+    out = []
+    try:
+        slugs = sorted(os.listdir(app.BOOKS_DIR))
+    except OSError:
+        return out
+    for slug in slugs:
+        if not _book_ok(slug):
+            continue
+        meta = app.load_json(os.path.join(app.BOOKS_DIR, slug, "meta.json"), {})
+        chapters = meta.get("chapters") or []
+        for idx, ch_title in enumerate(chapters):
+            for a in app.load_json(app.anno_path(slug, idx), []):
+                replies = a.get("replies") or []
+                last = replies[-1].get("who") if replies else a.get("who", "user")
+                if last == "ai":
+                    continue
+                item = dict(a)
+                item.update(book=slug, book_title=meta.get("title", slug),
+                            chapter=idx, chapter_title=ch_title, replies=replies)
+                out.append(item)
+    return out
+
+
 class Handler(app.Handler):
     def do_GET(self):
         path = unquote(urlparse(self.path).path)
         if path in _GONE or path.startswith(("/api/noteslist/", "/api/note/")):
             return self.send_json({"error": "not found"}, 404)
+        if path == "/api/pending":
+            if not self.authed():
+                return self.send_json({"error": "unauthorized"}, 401)
+            with _reply_lock:
+                items = _pending()
+            return self.send_json({"ok": True, "count": len(items), "pending": items})
         return super().do_GET()
 
     def do_POST(self):
