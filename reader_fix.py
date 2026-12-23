@@ -8,6 +8,9 @@ nook.py 启动时 import 它，app.py 不动。改的都是 app.READER_HTML：
   跨段的锚点哪段都对不上，存了也画不出来，看着就是点了没反应。
 - 点划过的字，弹出来的按钮写「取消划线」（带想法的写「删掉这条想法」）。
 - mark 里的字色跟正文走。浏览器默认把 mark 里的字涂黑，夜间主题上看不清。
+- 同一句只留一条划线：已经划过的再点划线不重复存；取消划线把这句重复的划线一起删。
+  原版每点一次存一条，点了没反应多点几下就留下好几条一样的，删一条清单里还剩。
+- 从右上角清单点开再删的，删完回到清单，清单和数字当场刷新。
 """
 import app
 
@@ -43,6 +46,29 @@ JS = """<script>
   if(!a)return null;
   if(!$("page").contains(s.anchorNode))return null;
   return {text:a,rect:s.getRangeAt(0).getBoundingClientRect(),node:s.anchorNode};
+ };
+ $("alist").addEventListener("click",e=>{
+  const it=e.target.closest(".ai");
+  if(it&&!it.classList.contains("toc"))window.__fromList=true;
+ },true);
+ $("mask").addEventListener("click",()=>{window.__fromList=false;},true);
+ const api=ch=>"/api/annotations/"+encodeURIComponent(SLUG)+"/"+ch;
+ const redraw=()=>{FLOW?renderScroll():render();};
+ window.saveAnno=async function(anchor,note){
+  const ch=pendCh,L=loaded.find(x=>x.ch===ch);
+  if(!note&&L&&L.annos.some(a=>a.anchor===anchor&&!a.note)){closeAll();return;}
+  await fetch(api(ch),{method:"POST",headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({anchor:anchor,note:note,who:"user"})});
+  await reloadAnnos(ch);closeAll();redraw();
+ };
+ window.delAnno=async function(id){
+  const f=findAnno(id);if(!f)return;
+  const ids=f.a.note?[id]:f.L.annos.filter(a=>a.anchor===f.a.anchor&&!a.note).map(a=>a.id);
+  for(const x of ids)await fetch(api(f.L.ch)+"?id="+x,{method:"DELETE"});
+  await reloadAnnos(f.L.ch);
+  const back=window.__fromList;window.__fromList=false;
+  closeAll();redraw();
+  if(back)$("abtn").onclick();
  };
 })();
 </script>"""
