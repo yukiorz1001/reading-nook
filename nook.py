@@ -8,6 +8,7 @@
 - 不用 DeepSeek：拆章不再找它兜底，传书后也不在后台生成剧情笔记；
   DeepSeek 工作台和记忆园丁两页下线。
 - 署名：批注气泡里写 yuki 和 沉渊（config.json 里另写了 user_name / ai_name 就用它的）。
+- 主题：加一套 iOS，按钮是液态玻璃（见 ios_theme.py）。
 - 只听本机：默认监听 127.0.0.1，外面只能经 Caddy 的 https 进来。
 - 密码限速：经 Caddy 进来的请求按 X-Forwarded-For 认真实 IP。原版把本机来的请求
   一律放过，套了 Caddy 以后所有人都像是本机，限速就失效了。
@@ -19,6 +20,7 @@ from http.server import ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
 import app
+import ios_theme  # noqa: F401  导入时往 app 里加 iOS 主题
 from importers import epub_chapters, md_chapters, md_clean
 
 _save_txt = app.save_book
