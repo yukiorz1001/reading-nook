@@ -12,9 +12,13 @@
 - 只听本机：默认监听 127.0.0.1，外面只能经 Caddy 的 https 进来。
 - 密码限速：经 Caddy 进来的请求按 X-Forwarded-For 认真实 IP。原版把本机来的请求
   一律放过，套了 Caddy 以后所有人都像是本机，限速就失效了。
+- 沉渊回批注：POST /api/reply/<书>/<章>，JSON 带 id、text、mood，回复接在那条批注下面；
+  阅读页蓝色气泡的署名旁写着 mood。还没回过的批注用 GET /api/pending 列出来。
 """
+import json
 import os
 import re
+import threading
 import time
 from http.server import ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
@@ -84,8 +88,22 @@ app.HOME_HTML = (app.HOME_HTML
                  .replace("accept=\".txt\"", "accept=\".txt,.epub,.md,.markdown\"")
                  .replace("传一本新书（txt）", "传一本新书（txt / epub / md）"))
 
+# ---- 阅读页：我回的气泡上，署名旁边写 mood ----
+app.READER_HTML = app.READER_HTML.replace(
+    "__ANAME__</div>\x27+esc(r.text)",
+    "__ANAME__\x27+(r.mood?\x27 · \x27+esc(r.mood):\x27\x27)+\x27</div>\x27+esc(r.text)", 1)
+
 # ---- 下线的页面和接口 ----
 _GONE = {"/ds", "/gardener", "/api/dslog", "/api/gardener"}
+
+# ---- 沉渊回批注 ----
+_reply_lock = threading.Lock()
+
+
+def _book_ok(slug):
+    if not slug or slug in (".", "..") or "/" in slug or "\\" in slug:
+        return False
+    return os.path.isfile(os.path.join(app.BOOKS_DIR, slug, "meta.json"))
 
 
 class Handler(app.Handler):
@@ -94,6 +112,37 @@ class Handler(app.Handler):
         if path in _GONE or path.startswith(("/api/noteslist/", "/api/note/")):
             return self.send_json({"error": "not found"}, 404)
         return super().do_GET()
+
+    def do_POST(self):
+        path = unquote(urlparse(self.path).path)
+        m = re.match(r"^/api/reply/([^/]+)/(\d+)$", path)
+        if not m:
+            return super().do_POST()
+        if not self.authed():
+            return self.send_json({"error": "unauthorized"}, 401)
+        slug, idx = m.group(1), int(m.group(2))
+        try:
+            d = json.loads(self.body() or b"{}")
+        except ValueError:
+            return self.send_json({"ok": False, "error": "body 不是 JSON"}, 400)
+        if not _book_ok(slug):
+            return self.send_json({"ok": False, "error": "没有这本书"}, 404)
+        aid = str(d.get("id") or "").strip()
+        text = str(d.get("text") or "").strip()[:2000]
+        mood = str(d.get("mood") or "").strip()[:20]
+        if not aid or not text:
+            return self.send_json({"ok": False, "error": "id 和 text 必填"}, 400)
+        p = app.anno_path(slug, idx)
+        with _reply_lock:
+            annos = app.load_json(p, [])
+            for a in annos:
+                if a.get("id") == aid:
+                    a.setdefault("replies", []).append({
+                        "who": "ai", "text": text, "mood": mood,
+                        "ts": time.strftime("%Y-%m-%d %H:%M")})
+                    app.save_json(p, annos)
+                    return self.send_json({"ok": True, "replies": len(a["replies"])})
+        return self.send_json({"ok": False, "error": "这一章没有这条批注"}, 404)
 
     def authed(self):
         ip = self.client_address[0]
