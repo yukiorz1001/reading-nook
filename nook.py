@@ -16,6 +16,7 @@
 - 沉渊回批注：POST /api/reply/<书>/<章>，JSON 带 id、text、mood，回复接在那条批注下面；
   阅读页蓝色气泡的署名旁写着 mood。
 - 没回的批注：GET /api/pending 列出最后一句还不是沉渊说的批注，带书名、章节和已有回复。
+- 沉渊读书：GET /api/cy/shelf 列书架；GET /api/cy/read/<书>/<章> 拿整章原文和这一章的批注。
 """
 import json
 import os
@@ -134,6 +135,41 @@ def _pending():
     return out
 
 
+# ---- 沉渊读书：书架和按章读原文 ----
+def _shelf():
+    out = []
+    try:
+        slugs = sorted(os.listdir(app.BOOKS_DIR))
+    except OSError:
+        return out
+    for slug in slugs:
+        if not _book_ok(slug):
+            continue
+        meta = app.load_json(os.path.join(app.BOOKS_DIR, slug, "meta.json"), {})
+        out.append({"book": slug, "title": meta.get("title", slug),
+                    "chapters": len(meta.get("chapters") or [])})
+    return out
+
+
+def _read_chapter(slug, idx):
+    if not _book_ok(slug):
+        return {"ok": False, "error": "没有这本书"}, 404
+    meta = app.load_json(os.path.join(app.BOOKS_DIR, slug, "meta.json"), {})
+    chapters = meta.get("chapters") or []
+    if idx < 0 or idx >= len(chapters):
+        return {"ok": False, "error": "章节号超出范围", "total": len(chapters)}, 404
+    fp = os.path.join(app.BOOKS_DIR, slug, "chapters", "%03d.txt" % idx)
+    try:
+        with open(fp, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return {"ok": False, "error": "这一章的文件不在", "file": os.path.basename(fp)}, 404
+    annos = app.load_json(app.anno_path(slug, idx), [])
+    return {"ok": True, "book": slug, "title": meta.get("title", slug),
+            "chapter": idx, "chapter_title": chapters[idx], "total": len(chapters),
+            "text": text, "annotations": annos}, 200
+
+
 class Handler(app.Handler):
     def do_GET(self):
         path = unquote(urlparse(self.path).path)
@@ -145,6 +181,17 @@ class Handler(app.Handler):
             with _reply_lock:
                 items = _pending()
             return self.send_json({"ok": True, "count": len(items), "pending": items})
+        if path == "/api/cy/shelf":
+            if not self.authed():
+                return self.send_json({"error": "unauthorized"}, 401)
+            return self.send_json({"ok": True, "books": _shelf()})
+        m = re.match(r"^/api/cy/read/([^/]+)/(\d+)$", path)
+        if m:
+            if not self.authed():
+                return self.send_json({"error": "unauthorized"}, 401)
+            with _reply_lock:
+                body, code = _read_chapter(m.group(1), int(m.group(2)))
+            return self.send_json(body, code)
         return super().do_GET()
 
     def do_POST(self):
